@@ -1,0 +1,140 @@
+---
+import Header from '../../components/Header.astro';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+const b = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : import.meta.env.BASE_URL + '/';
+---
+<BaseLayout title="Práctica 03 · Cifrado BMP">
+  <div class="im-site"><Header/><main class="im-practices im-wrap">
+    <a href={b + 'practicas/'} class="im-back">← Volver a prácticas</a>
+    <p class="im-section-index">03 / LABORATORIO DE CRIPTOGRAFÍA</p>
+    <h1>Imágenes <em>secretas.</em></h1>
+    <p class="im-practice-intro">Cifra y descifra archivos BMP con DES o AES en los cinco modos de operación. Compara los patrones visuales de cada modo.</p>
+    <section class="bmp-lab">
+      <div class="bmp-controls">
+        <label>Archivo BMP<input id="bmp-file" type="file" accept=".bmp,image/bmp"/></label>
+        <label>Algoritmo<select id="bmp-alg"><option>AES</option><option>DES</option></select></label>
+        <label>Modo<select id="bmp-mode"><option>ECB</option><option>CBC</option><option>CFB</option><option>OFB</option><option>CTR</option></select></label>
+        <label class="wide">Llave hexadecimal <span id="bmp-key-hint"></span><input id="bmp-key" type="text" autocomplete="off" spellcheck="false" placeholder="Introduce o genera una llave"/></label>
+        <button type="button" id="bmp-generate">Generar llave aleatoria</button>
+        <button type="button" id="bmp-copy">Copiar llave</button>
+        <p class="wide bmp-note" id="bmp-mode-note"></p>
+        <div class="wide bmp-actions"><button id="bmp-encrypt" type="button">Cifrar imagen</button><button id="bmp-decrypt" type="button">Descifrar imagen</button><button id="bmp-recover" type="button" disabled>Descifrar resultado</button></div>
+        <p class="wide" id="bmp-status" role="status" aria-live="polite">Selecciona una imagen BMP para comenzar.</p>
+      </div>
+      <div class="bmp-previews">
+        <article><h2>Entrada</h2><img id="bmp-input-preview" alt="Vista previa del archivo de entrada" hidden/><p id="bmp-input-info">Sin archivo</p></article>
+        <article><h2>Resultado</h2><img id="bmp-output-preview" alt="Vista previa del resultado" hidden/><p id="bmp-output-info">Sin resultado</p><a id="bmp-download" class="im-button im-button-dark" hidden>Descargar BMP ↓</a></article>
+      </div>
+    </section>
+    <section class="bmp-explanation"><h2>Modos de operación</h2><div class="bmp-mode-grid">
+      {['ECB: los bloques iguales producen bloques cifrados iguales; conserva patrones.', 'CBC: encadena cada bloque con el anterior.', 'CFB: usa el cifrado anterior como realimentación.', 'OFB: genera un flujo independiente del texto.', 'CTR: cifra un contador incremental para generar un flujo.'].map(t=><p>{t}</p>)}
+    </div><p>La cabecera BMP se conserva para visualizar el cifrado. ECB y CBC rellenan el último bloque cuando hace falta; los demás modos no requieren relleno. Los datos de recuperación se guardan al final del archivo cifrado, sin incluir la llave. El descifrado recupera los bytes originales. Las imágenes comprimidas pueden no mostrar una vista previa cifrada.</p><p>Práctica educativa: DES y ECB no son adecuados para proteger información real. La cabecera queda visible.</p></section>
+  </main></div>
+</BaseLayout>
+<style>
+.bmp-lab{display:grid;gap:24px;margin:32px 0}.bmp-controls,.bmp-previews article,.bmp-explanation{border:1px solid #d8cce7;border-radius:24px;background:#fff;padding:24px;color:#292628}.bmp-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.bmp-controls label{display:grid;gap:8px;font-weight:600;font-size:14px}.bmp-controls input,.bmp-controls select{width:100%;min-width:0;border:1px solid #cbbbdc;border-radius:12px;padding:12px;background:#faf7ff;color:#292628}.bmp-controls button{border-radius:12px;background:#67478d;color:white;padding:12px;font-weight:600;cursor:pointer}.bmp-controls button:disabled{opacity:.45;cursor:not-allowed}.wide{grid-column:1/-1}.bmp-actions{display:flex;gap:10px;flex-wrap:wrap}.bmp-note,#bmp-status{font-size:14px;overflow-wrap:anywhere}.bmp-previews{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.bmp-previews img{max-width:100%;max-height:420px;object-fit:contain;margin:15px auto;background:#eee}.bmp-previews h2,.bmp-explanation h2{font-size:24px;font-weight:700}.bmp-previews p,.bmp-explanation p{margin:12px 0;overflow-wrap:anywhere}.bmp-mode-grid{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}.bmp-mode-grid p{background:#f2eafa;padding:16px;border-radius:12px}.bmp-lab [hidden]{display:none!important}@media(max-width:650px){.bmp-controls,.bmp-previews{grid-template-columns:1fr}}
+</style>
+<script is:inline>
+(() => {
+  const el = id => document.getElementById('bmp-'+id);
+  const status = msg => { el('status').textContent = msg; };
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const magic = enc.encode('IMBMP01!');
+  let result = null, source = null, inputURL = '', outputURL = '', busy = false;
+  let cryptoPromise;
+  function library(){
+    if(window.CryptoJS) return Promise.resolve(window.CryptoJS);
+    if(!cryptoPromise) cryptoPromise = new Promise((resolve,reject)=>{
+      const s=document.createElement('script'); s.src='https://cdn.jsdelivr.net/npm/crypto-js@4.2.0/crypto-js.min.js';
+      s.onload=()=>window.CryptoJS?resolve(window.CryptoJS):reject(new Error('Biblioteca no disponible.'));
+      s.onerror=()=>{s.remove();cryptoPromise=null;reject(new Error('No se pudo cargar la biblioteca criptográfica. Revisa tu conexión.'));};
+      document.head.appendChild(s);
+    });
+    return cryptoPromise;
+  }
+  const modes=['ECB','CBC','CFB','OFB','CTR'];
+  const descriptions=['ECB no usa IV.','CBC utiliza un IV aleatorio.','CFB utiliza un IV aleatorio.','OFB utiliza un IV aleatorio.','CTR utiliza un contador inicial aleatorio.'];
+  function refresh(){
+    el('key-hint').textContent=el('alg').value==='AES'?'(32, 48 o 64 caracteres: 128/192/256 bits)':'(16 caracteres: 64 bits, 56 efectivos)';
+    el('mode-note').textContent=descriptions[modes.indexOf(el('mode').value)]+' Guarda la llave: no se incluye en el BMP.';
+  }
+  el('alg').onchange=refresh;el('mode').onchange=refresh;refresh();
+  function hex(a){return Array.from(a,x=>x.toString(16).padStart(2,'0')).join('');}
+  function random(n){return crypto.getRandomValues(new Uint8Array(n));}
+  el('generate').onclick=()=>{el('key').value=hex(random(el('alg').value==='AES'?16:8));};
+  el('copy').onclick=async()=>{try{await navigator.clipboard.writeText(el('key').value);status('Llave copiada. Guárdala para descifrar.');}catch{status('Selecciona la llave y cópiala manualmente.');}};
+  function concat(...a){const out=new Uint8Array(a.reduce((n,x)=>n+x.length,0));let p=0;for(const x of a){out.set(x,p);p+=x.length;}return out;}
+  function word(C,a){const w=[];for(let i=0;i<a.length;i++)w[i>>>2]=(w[i>>>2]||0)|(a[i]<<(24-(i%4)*8));return C.lib.WordArray.create(w,a.length);}
+  function bytes(w){const a=new Uint8Array(w.sigBytes);for(let i=0;i<a.length;i++)a[i]=(w.words[i>>>2]>>>(24-(i%4)*8))&255;return a;}
+  function offset(a){if(a.length<26||a[0]!==66||a[1]!==77)throw new Error('El archivo no tiene una cabecera BMP válida.');const p=new DataView(a.buffer,a.byteOffset,a.byteLength).getUint32(10,true);if(p<26||p>=a.length)throw new Error('Desplazamiento de píxeles BMP inválido.');return p;}
+  function trailer(a){
+    if(a.length<12||!magic.every((v,i)=>a[a.length-8+i]===v))return null;
+    const n=new DataView(a.buffer,a.byteOffset,a.byteLength).getUint32(a.length-12,true);
+    const start=a.length-12-n;if(start<0||n>4096)throw new Error('Metadatos de cifrado inválidos.');
+    const m=JSON.parse(dec.decode(a.subarray(start,a.length-12)));
+    return {m,start};
+  }
+  function keyFor(C,alg){const s=el('key').value.trim();if(!/^[0-9a-f]+$/i.test(s)||!(alg==='AES'?[32,48,64]:[16]).includes(s.length))throw new Error('Longitud o formato de llave incorrectos para '+alg+'.');return C.enc.Hex.parse(s);}
+  function show(which,a,name){
+    const img=el(which+'-preview'),info=el(which+'-info');
+    const old=which==='input'?inputURL:outputURL;if(old)URL.revokeObjectURL(old);
+    const url=URL.createObjectURL(new Blob([a],{type:'image/bmp'}));
+    if(which==='input')inputURL=url;else outputURL=url;
+    img.hidden=false;img.onerror=()=>{img.hidden=true;};img.src=url;
+    info.textContent=name+' · '+a.length.toLocaleString('es-MX')+' bytes';
+    if(which==='output'){const link=el('download');link.href=url;link.download=name;link.hidden=false;}
+  }
+  el('file').onchange=async()=>{try{
+    const f=el('file').files[0];if(!f)return;
+    const a=new Uint8Array(await f.arrayBuffer());offset(a);
+    source={a,name:f.name};result=null;el('recover').disabled=true;el('download').hidden=true;el('output-preview').hidden=true;el('output-info').textContent='Sin resultado';
+    const t=trailer(a);if(t){el('alg').value=t.m.alg;el('mode').value=t.m.mode;refresh();}
+    show('input',a,f.name);status(t?'Archivo cifrado detectado. Introduce la llave original.':'Imagen lista para cifrar.');
+  }catch(e){source=null;status(e.message);}};
+  function runCipher(C,a,name,decrypt){
+    const p=offset(a),t=trailer(a);
+    let alg=el('alg').value,mode=el('mode').value,iv,originalLength,data,meta;
+    if(decrypt){
+      if(!t)throw new Error('Selecciona un BMP cifrado por esta práctica.');
+      meta=t.m;alg=meta.alg;mode=meta.mode;
+      if(!['AES','DES'].includes(alg)||!modes.includes(mode)||!Number.isSafeInteger(meta.length)||meta.length<1||meta.length>t.start-p)throw new Error('Metadatos inválidos.');
+      originalLength=meta.length;data=a.subarray(p,t.start);iv=C.enc.Hex.parse(meta.iv);
+    }else{
+      if(t)throw new Error('El archivo ya está cifrado.');
+      data=a.subarray(p);originalLength=data.length;
+      iv=word(C,mode==='ECB'?new Uint8Array(0):random(alg==='AES'?16:8));
+    }
+    const key=keyFor(C,alg),block=alg==='AES'?16:8,needsPadding=mode==='ECB'||mode==='CBC';
+    if(decrypt&&(iv.sigBytes!==(mode==='ECB'?0:block)||!(/^[0-9a-f]{64}$/i.test(meta.mac))))throw new Error('Metadatos de cifrado inválidos.');
+    const cfg={mode:C.mode[mode],padding:C.pad.NoPadding};if(mode!=='ECB')cfg.iv=iv;
+    const cipher=C[alg],header=a.subarray(0,p);
+    if(decrypt){
+      const unsigned=JSON.stringify({alg,mode,iv:meta.iv,length:originalLength});
+      const mac=C.HmacSHA256(word(C,concat(header,data,enc.encode(unsigned))),key).toString();
+      if(mac!==meta.mac)throw new Error('Llave incorrecta o archivo alterado.');
+      const expected=needsPadding?Math.ceil(originalLength/block)*block:originalLength;
+      if(data.length!==expected)throw new Error('Longitud cifrada inválida.');
+      const plain=bytes(cipher.decrypt(C.lib.CipherParams.create({ciphertext:word(C,data)}),key,cfg)).subarray(0,originalLength);
+      return {a:concat(header,plain),name:name.replace(/\.bmp$/i,'')+'_d.bmp',encrypted:false};
+    }
+    if(needsPadding&&data.length%block){const pad=new Uint8Array(Math.ceil(data.length/block)*block);pad.set(data);data=pad;}
+    const encrypted=bytes(cipher.encrypt(word(C,data),key,cfg).ciphertext);
+    const m={alg,mode,iv:iv.toString(),length:originalLength};
+    m.mac=C.HmacSHA256(word(C,concat(header,encrypted,enc.encode(JSON.stringify(m)))),key).toString();
+    const json=enc.encode(JSON.stringify(m)),len=new Uint8Array(4);new DataView(len.buffer).setUint32(0,json.length,true);
+    return {a:concat(header,encrypted,json,len,magic),name:name.replace(/\.bmp$/i,'')+'_c.bmp',encrypted:true};
+  }
+  async function run(decrypt,useResult){
+    if(busy)return;const selected=useResult?result:source;if(!selected){status('Selecciona primero un archivo BMP.');return;}
+    busy=true;el('encrypt').disabled=true;el('decrypt').disabled=true;el('recover').disabled=true;status('Procesando imagen...');
+    try{
+      const C=await library();
+      await new Promise(r=>setTimeout(r,30));
+      if(decrypt){const t=trailer(selected.a);if(t){el('alg').value=t.m.alg;el('mode').value=t.m.mode;refresh();}}
+      result=runCipher(C,selected.a,selected.name,decrypt);show('output',result.a,result.name);status(decrypt?'Imagen recuperada.':'Imagen cifrada. Descarga el BMP y guarda la llave.');
+    }catch(e){status(e.message||'No fue posible procesar la imagen.');}
+    finally{busy=false;el('encrypt').disabled=false;el('decrypt').disabled=false;el('recover').disabled=!result?.encrypted;}
+  }
+  el('encrypt').onclick=()=>run(false,false);el('decrypt').onclick=()=>run(true,false);el('recover').onclick=()=>run(true,true);
+})();
+</script>
